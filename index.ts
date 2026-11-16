@@ -4128,7 +4128,7 @@ export default function piMultiAccount(pi: ExtensionAPI) {
 		),
 	);
 
-	// An account the user picked by hand (`next` / `switch`), still owed its one attempt.
+	// An account the user picked by hand (`/model`, cycling, `next` / `switch`), still owed its one attempt.
 	//
 	// Manual selection deliberately ignores the cooldown bookkeeping, because that bookkeeping is
 	// a forecast and actually asking the account is the only way to prove it wrong. The preflight
@@ -11524,9 +11524,11 @@ export default function piMultiAccount(pi: ExtensionAPI) {
 		modelPreferenceChanged = true;
 		rememberUserModel(model);
 		// A manual model change is user control, not a permanent "never fail over" pin.
-		// Cancel stale pending work; if the selected model then returns a real limit, normal
-		// failover still applies to that completed request.
+		// Like next/switch, it is owed one actual attempt: a provider reset may have made our
+		// recorded cooldown stale. Restore and our own automatic switches returned above.
+		// Keep the shared cooldown intact; a real refusal still triggers ordinary failover.
 		claimUserControl("manual model selection");
+		pinManualChoice(model.provider);
 		if (queuedUserInputs.length > 0) {
 			runBackground("manual model selection queued input resume", ctx, () =>
 				attemptQueuedInputResume(ctx),

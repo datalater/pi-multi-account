@@ -8239,6 +8239,41 @@ for (const provider of ["openai-codex", "openai-codex-account-3"]) {
 // Manual selection: it must hold, and it must say where it put you
 // ---------------------------------------------------------------------------
 
+for (const scenario of ["first attempt", "next message", "real limit", "session restore"]) {
+	test(`native model selection on a cooled claude-bridge: ${scenario}`, async () => {
+		const provider = "claude-bridge";
+		const id = "claude-fable-5-2";
+		const t = setup({
+			current: { provider, id },
+			seedCooldownsMsFromNow: { [provider]: 6 * 60 * 60 * 1000 },
+			config: { autoContinue: false },
+			hostModelsByProvider: { [provider]: [id] },
+		});
+		await t.fire("model_select", {
+			model: t.ctx.model,
+			previousModel: undefined,
+			source: scenario === "session restore" ? "restore" : "set",
+		});
+		await t.input("try the selected model");
+		await t.fire("before_agent_start", {});
+		if (scenario === "session restore") {
+			assert.notEqual(t.ctx.model.provider, provider, "restore must not bypass cooldowns");
+			return;
+		}
+		assert.equal(t.ctx.model.provider, provider, "both preflights must honor the manual choice");
+		assert.equal(t.rec.setModels.length, 0, "the first attempt must not switch models");
+		assert.ok(t.readState().exhaustedUntilByProvider?.[provider] > Date.now(),
+			"the override must not erase the shared cooldown");
+		if (scenario === "next message") {
+			await t.input("another message");
+			assert.notEqual(t.ctx.model.provider, provider, "the reprieve must expire after one message");
+		} else if (scenario === "real limit") {
+			await finishError(t, provider, id, "Claude quota exceeded — rate limit");
+			assert.notEqual(t.ctx.model.provider, provider, "a real refusal must still fail over");
+		}
+	});
+}
+
 test("a manually chosen account survives the preflight for one attempt", async () => {
 	// `next` deliberately ignores cooldowns, because the quota bookkeeping is a guess and trying
 	// the account is the only way to prove the guess wrong. But the preflight that runs on the
