@@ -4,6 +4,173 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [Unreleased]
+
+## [1.29.0] — 2026-11-24
+
+### Added
+
+- **Google account connection entrypoint (`/google`).** Use the OS default browser and existing Antigravity OAuth/risk consent, then save a new account under the shared auth lock and refresh its discovered models. Preserve occupied slots, reject duplicate identities including proxy shadows, and cancel/join pending login on shutdown. Show Studio and CLI as not yet connected without inferring subscription eligibility or enabling paid APIs. This first slice does not yet unlock Studio web allowance.
+
+- **Gemini 4 Carbon qualification and subscription guidance.** Account-discovered Carbon IDs retain their own metadata and signed tool replay; footer labels no longer confuse Carbon with Argon. Document AI Studio UI-only allowances, separate Gemini API billing/Cloud credits, and the unimplemented CLI integration boundary.
+
+- **Google Antigravity quota and limits in the status footer and `/multi-account limits`.** Antigravity now joins `usageFamily`, displaying live per-model quota windows and reset countdowns in Pi's status bar for the active model (e.g. Gemini and Claude quotas) and reporting full model quotas under `/multi-account limits`. Stored catalog metadata seeds the footer immediately on startup and offline, and live catalog refreshes update usage telemetry across account slots.
+
+### Fixed
+
+- Resolve the Google message/tool helpers from the running Pi host's public exports, not the extension directory or a file next to the compat alias. Covers managed installs and stale nested SDKs on Node and npm-bundled Pi, including Pi 1.5.1 and 1.6.0 ([#117](https://github.com/Sarrius/pi-multi-account/issues/117), based on [#118](https://github.com/Sarrius/pi-multi-account/pull/118) by @elijah7x).
+- Repaint cached quota status after Pi clears the footer without issuing additional network requests.
+
+- **Anthropic request identity (#120):** remove extension-generated Claude Code billing/version fields and prompt rewriting, including on the child proxy. Preserve native payloads. Remove the obsolete weekly version tracker. This does not grant subscription access where the provider requires its official client.
+- **Kimi model fidelity (#123):** hydrate existing numbered slots from the running host's chat catalog on cold startup and rediscovery, including same-ID metadata updates, preserving the exact selected model. OAuth spares still do not publish credentials or static child routes.
+- **Native compaction backoff (#122):** record an explicit, attributable Kimi summary quota refusal on the account that was actually called. Do not infer quota from cancellation, penalize an unrelated selected account or replay the summary.
+
+- **Avoid Gemini-only strict-sampling mutations for Antigravity Claude tools.** Claude rejects required strict sampling before dispatch and leaves preferred strict sampling disabled. Disjoint-type unions use the legacy bridge's `oneOf` representation; overlapping unions retain `anyOf` rather than silently narrowing valid input. These are adapter compatibility checks, not a guarantee that every upstream schema is supported.
+- **Keep unknown stored Antigravity quota unknown.** Only the raw protobuf response can imply zero from an omitted fraction; normalized catalog entries cannot. Unknown quota is no longer labelled unmetered or used to claim all models are exhausted.
+- **Bound failed context-recovery retries and improve diagnostics.** Allow one response repair within the existing pass/deadline budget, pause repeated automatic failures per summarizer, and preserve manual retry. Cap summary output headroom by model limits and report opaque Codex Bad Request without treating it as quota evidence.
+
+## [1.28.1] — 2026-11-02
+
+### Compatibility
+
+- Validate Pi 1.4.0 alongside supported older hosts; update development SDKs and accept native Responses `additional_tools` declarations in the image/tool/replay/cancellation canary without weakening schema checks.
+
+### Fixed
+
+- Resolve host-managed authentication before direct Codex catalog requests so expired OAuth tokens can refresh normally; re-read the stored credential and matching account ID instead of sending host-returned proxy placeholders. This does not change forced refresh for revoked tokens or proxy sidecars.
+
+## [1.28.0] — 2026-11-01
+
+### Added
+
+- Typing `/multi-account ` (or `/failover`, `/provider-failover`) now autocompletes subcommands with a one-line description each, and completes arguments for `switch`, `exclude`, `include`, `revive`, `add`, `remove`, `limits`, `accounts`, `priority`, `log` and `only-active`. Recovery suggestions use excluded/invalidated targets rather than the healthy rotation. Thanks to @kaiserbh (#105).
+
+### Fixed
+
+- Await an offline host registry refresh after startup slot publication, with shutdown/ownership rechecking, instead of relying on background registration refreshes (#101).
+- Update the Claude Code OAuth billing header version to 2.1.316 (#98).
+
+## [1.27.1] — 2026-10-27
+
+### Fixed
+
+- Native `/model` selections now receive the same one-message preflight reprieve as `/multi-account switch`, allowing an explicitly selected provider to retry after a stale cooldown.
+- Unmanaged API-key authentication failures are no longer mislabeled as quota exhaustion: explicit invalid-key refusals are credential-bound and recover when the key is replaced; generic 401s retain transient failure handling and actual quota refusals retain their cooldowns.
+- Antigravity translates nested tool-schema literals and numeric enums to Cloud Code Assist's protobuf schema representation, fixing HTTP 400 with the standard delegation repair tools. Error diagnostics identify rejected tool schemas without exposing provider response text.
+
+## [1.27.0] — 2026-10-26
+
+### Added
+
+- Google Antigravity browser login is available by default on compatible hosts: install, `/login`, authorize in the browser, return to Pi. No manual client configuration or token import. Existing explicit opt-out is retained.
+- Account-discovered models, signed tool/result replay, per-model quota observations, bounded callback/setup handling and no API-key or AI-credit fallback. The integration is unofficial and asks for account-risk consent.
+- Improved `/multi-account accounts` overview (#100): separate quota/reset columns, observation freshness, earliest known recovery and sorted estimates without changing rotation or adding requests.
+
+### Security and compatibility
+
+- Pin the development HTTP client to patched undici 8.12.2; verify the resolved lock and clean install rather than relying on an override declaration alone.
+- Distinguish the pinned public installed-application identity from private account tokens; retain strict private-file/secret checks with an exact, source-reviewed protocol-profile exception only. The former manual client file is neither required nor read.
+- Fresh-install native-host tests exercise default registration, browser callback and account catalog without a config file. Modern transcript APIs are capability-gated; legacy host support for other providers remains covered by CI.
+
+## [1.26.0] — 2026-10-19
+
+### Context recovery
+
+- Add source-preserving, bounded recovery for smaller-window managed fallbacks on canonical-projection hosts, without enabling the optional proactive context guard.
+- Reject oversized transition payloads at owned provider boundaries, prepare a checkpoint in read-only passes, and let native compaction commit/retry the original task.
+- Add scoped, paginated history retrieval and native-journal archive restoration. Private thinking/signatures are excluded; invalid or stale preparation never commits a partial checkpoint.
+- Document byte-budget limits, unsupported destinations, cancellation and evidence limitations in `docs/context-recovery.md`.
+
+## [1.25.0] — 2026-10-19
+
+### Context policy migration
+
+- Make `contextGuard` explicit opt-in (#95). Missing, null, false and invalid values no longer trim tool results or request guard-driven summaries; Pi owns normal compaction timing. Existing explicit `true` or object settings remain unchanged: remove `contextGuard` or set it to `false` to opt out. Account failover and summary-account routing are unaffected.
+- Preserve native sparse reasoning-map semantics on aliases and restricted children. Only known catalog allowlists acquire explicit denials; omitted native `medium`/`high` entries remain supported.
+- Add a provider-only Codex adapter for explicitly selected restricted maintenance children, without parent account rotation, credential copying or ambient paid-key fallback. Recover expired-access-token failures through available same-model siblings when the host exposes no transactional refresh API.
+- Declare host-provided SDK packages as wildcard peers as required by Pi's extension loader; compatibility is verified independently by CI.
+
+### Added
+
+- Native new OpenAI ChatGPT OAuth accounts (#92) on hosts exposing the public native Provider contract (tested on Pi 0.99.2, 1.0.0 and 1.1.0): distinct `openai-account-N` login/discovery, host-owned device UUID and issued client/scopes, native Responses chat catalogs, model pins/quality/effort and guarded refresh. `add openai` selects this family; `add codex` remains legacy. Older supported hosts remain loadable but do not advertise new OAuth support; no legacy credential migration or runtime upgrade.
+- Separate parent-owned Responses child routes with non-secret placeholders, native image input/tool streaming and result replay, caller cancellation and exact recovery/teardown. New aliases refuse stored/ambient paid keys; crossing to base OpenAI metered access requires an explicit fallback target. Auth derivation binds the endpoint and rejects incompatible host-model composition before bearer dispatch; alias/proxy payload shaping preserves native subscription field restrictions. Direct-grant quota remains unknown and never uses legacy Codex endpoints. Fresh native-host/offline-child tests prove mechanism behavior, not live provider login or availability.
+
+### Fixed
+
+- Persist actual inference-refusal evidence across aliases and restarts. Positive quota metadata cannot erase the refusal during bounded retry backoff; provider reset estimates and next recheck times are distinct. A completed, non-error inference clears the evidence; HTTP 200 at stream start, OAuth refresh and absent completion markers do not.
+- Preserve newer sibling refusal/cooldown records from stale shared-state deletion or shortening. Coupled weekly exhaustion wins over short-window headroom; Cursor's independent pools retain their existing semantics.
+- Codex usage parsing keeps explicit availability verdicts without windows and treats an explicit negative as authoritative when flags conflict.
+- Status, all-account waiting and continuation messages distinguish eligibility from verified availability and use the actual failure reason. Interrupted handoffs are optional bounded context, not promised durable verbatim receipts; missing results retain unknown-effect status. Exact shipped legacy defaults migrate in memory without rewriting custom prompts.
+- Backport and strengthen the Anthropic refresh transaction pattern discussed in #90: all extension-owned forced refresh families now use one cross-process credential transaction, preserve numbered-slot sidecars/placeholders, and never fall through to blind writes. Without a transactional host API, decline before spending the token.
+- Classify the known Grok 4.7 flagship as frontier (#91), without guessing future 4.x quality or treating `fast` / `non-reasoning` variants as equivalent.
+- Update the billing-header Claude Code version to the registry-observed 2.1.296 (#89), rather than the tracker's already stale 2.1.289 proposal.
+
+- Fence forced-refresh auth/sidecar commits on actual lease identity, cancellation and unchanged disk state; stage sidecar outputs until joined refresh work settles. Use a fast heartbeat compatible with older synchronous host writers, and propagate Cursor cancellation through fetch and body consumption. A lost lease never removes its replacement or grants stale-write authority, including immediate process exit; async leases avoid library-global exit unlink and contention waits within the cancellation budget.
+- Preserve upstream 1.24.0 model pins, host-native Anthropic placeholders, opaque-token proxy refresh and Codex image routing while integrating the local Cursor/compaction and quota-recovery repairs.
+
+### Security
+
+- Remediate Dependabot #13 (`GHSA-q2hr-2g5m-vwhr`) by using the matched **1.1.0 development SDK pair**, whose published package no longer carries the vulnerable old shrinkwrap, and resolving/installing `brace-expansion` **5.0.12**. This changes development fixtures, not the user's installed Pi runtime; legacy hosts remain compatibility targets. The advisory checker verifies lock and actual installed versions. No foreign `node_modules` mutation, postinstall patch or security-alert dismissal is used.
+
+### Compatibility
+
+- Include Pi **1.1.0** in the native host test matrix. New `openai` ChatGPT multi-account support is separately capability-gated; setup, billing isolation, unknown usage and deterministic acceptance are documented in `docs/openai-chatgpt-accounts.md`. Legacy Codex credentials and aliases are not migrated.
+
+
+## [1.24.0] — 2026-10-03
+
+### Added
+
+- Explicit `/multi-account pin provider/model`, `unpin provider-or-family` and `pins [list]` controls (#74). Pins persist one preference per account group across reload/restart, without changing Pi's foreground model, shared registry or startup defaults. Exact siblings, account availability and automatic quality bands still win; missing models remain saved but inactive. All extension config commands share locked field-scoped persistence, preserving concurrent unrelated settings. Pins reject busy, passive-child, closed or stale sessions and cannot authorize cheaper provider-only switching or automatic compaction. Thanks @MarsLuay for the feature request.
+
+### Fixed
+
+- Refresh expired opaque Anthropic OAuth tokens from their stored expiry before proxy forwarding, including seconds/milliseconds and flight slack; the newly persisted token reaches upstream (#79, thanks @unclejobs-ai).
+- Numbered Anthropic OAuth slots publish a non-secret OAuth-shaped placeholder so Pi retains native Claude identity, `x-app: cli`, tool-name serialization and response mapping (#80). Real credentials stay parent-side. Sidecar-backed legacy publications migrate safely; production refresh writes privately under the auth lock without briefly unshadowing a child. API-key aliases remain direct and real API keys are not rewritten. Parent/native and real `pi --no-extensions` tool roundtrips run against deterministic fake upstreams. A disconnected proxy caller aborts its upstream request without poisoning provider health. These tests do not claim live Anthropic acceptance.
+- Normalize only Codex `/images/generations` and `/images/edits` routes by adding exactly one `/codex` segment, preserving queries and leaving chat, usage, authentication and similar paths unchanged (#83, thanks @hantusk). Live image-service success remains outside the deterministic routing guarantee.
+- Update the Anthropic billing-header Claude Code version to **2.1.288**, the current registry version at release preparation (#81).
+
+### Compatibility
+
+- Bind OAuth, catalogs and transports to the running host's public SDK surfaces, including Pi **0.99.2 and 1.0.0** alongside **0.85.1, 0.86.1 and 0.87.1** (#82, thanks @zieglar). Both SDKs are host peers; a private runtime SDK is no longer required for the factory bridge. Pi 0.99+ requires Node >=22.19.0.
+- Pi-owned virtual selections and configured image/classifier models remain host-owned and never become account chat fallback targets. Modern transcript/context conversion preserves system instructions, tools and streamed tool results.
+- Replace the split SDK updates in #84/#87 with a matched development pair at **0.87.1** and a regenerated lockfile. Update protobuf to **2.15.0** (#85) and Node types to **22.20.4** (#86). Thanks to Dependabot for the dependency updates.
+
+## [1.23.2] — 2026-09-24
+
+### Fixed
+
+- Sessions hosted by pi-web's session daemon no longer deactivate after the first one. The in-process root-activation lease (designed for terminal Pi's `/reload` and in-process children) misclassified every later pi-web session as a subagent child, leaving it in `subagent-child-passive` mode with failover, preflight and auto-continue silently disabled. When `PI_WEB_SESSION=1` is present, each session now activates as an independent root; any other multi-session SDK host can opt in with the host-neutral `PI_MULTI_ACCOUNT_INDEPENDENT_ROOTS=1`. Genuine pi-subagents children still run in a runner process marked `PI_SUBAGENT_CHILD=1` and remain passive.
+- In-process independent roots and same-session rehydrates now share a process-scoped canonical child proxy and publication lifetime. A sibling can exit in either order without restoring real OAuth into child-facing `auth.json` or orphaning `models.json` loopback routes; only the final root closes the listener and restores auth. A root whose proxy is disabled still retires public numbered aliases before another root publishes placeholders, and keeps that listener alive through handoff. The surviving root handles newly discovered slots, while explicit `PI_SUBAGENT_CHILD` remains passive.
+
+## [1.23.1] — 2026-09-23
+
+### Fixed
+
+- Restore `pi-ai` as an installed runtime dependency for the OAuth/catalog bridge (#75). Pi-managed npm, bun and pnpm extension installs deliberately omit peer dependencies; v1.23.0 made pi-ai peer-only, so a fresh install could not log into a numbered subscription account. Native provider transports remain bound to the running Pi host, not this bridge copy. The package check now rejects future peer-only regressions.
+
+## [1.23.0] — 2026-09-23
+
+### Added
+
+- `/multi-account pick` offers only the current account's models without filtering the shared registry or changing Pi core. `/multi-account save-default` saves the current model and effective thinking level together for new sessions, without making automatic failover overwrite startup preferences.
+- Added `resumeAfterAllAccountsRecover` (default `true`) as a separate live-session liveness control. A real quota/rate-limit wall across every compatible account remains armed even when immediate `autoContinue` is disabled, polls recovery independently of footer visibility, and resumes on the first account that is genuinely usable.
+
+### Compatibility
+
+- Pi and pi-ai are peer dependencies in the tested range >=0.85.1, <0.88.0. Transport imports bind to the running host rather than an extension-local 0.85 copy. CI covers Pi 0.85.1, 0.86.1 and 0.87.1; standalone SDK callers must use their installed pi-ai context format.
+
+### Fixed
+
+- Native provider wrappers preserve system instructions and tool definitions on Pi's transcript-based context, avoiding tool-free Anthropic requests and old token-estimator crashes (#65, #66).
+- Partial Codex usage headers preserve account/plan display metadata for the same credential without refreshing old serviceability, credits or missing quota windows. Includes a routing regression for stale `serviceable: true` plus fresh 100% quota (adapted from #67, thanks @HerbertGao).
+- Kimi OAuth and unauthenticated spare slots remain in the login picker but are no longer published as unusable static aliases. Only authenticated API-key aliases are published; existing user models.json entries remain untouched (#68).
+- Updated the Anthropic billing-header Claude Code version to 2.1.280 (#64).
+- A continuation that exhausted its newly selected fallback no longer stops after one hop: the next quota-driven switch receives its own continuation.
+- Asynchronous rejection of Pi's injected follow-up no longer loses the interrupted task; the selected fallback remains armed for a bounded retry.
+- `neverFailoverProviders` now also bypasses foreground startup/input preflights for unmanaged providers. Stale cooldowns, invalidations, or unknown auth no longer silently replace an opted-out route before its request. Automatic switch and pending-resume boundaries enforce the same exemption; explicit manual switches remain available.
+- A bodyless `429 status code (no body)` from an unmanaged provider now retries the same route instead of being treated as provider-wide credit exhaustion. The retry honors `Retry-After` when available and otherwise uses the transient delay, avoiding both an unrelated-provider failover and a false six-hour bench for providers such as Cerebras.
+- Numbered Codex OAuth slots no longer fall back to the public ChatGPT endpoint while the child proxy is enabled. A numbered alias is always registered against the loopback route that swaps in the real credential, from extension load onward, so the child-facing placeholder can never be sent to a provider that cannot read it (`Could not parse your authentication token`). Registration now requires an explicit route, so a future call site cannot silently reintroduce the public fallback.
 
 ## Unreleased (datalater fork)
 

@@ -2,7 +2,7 @@
 
 Upstream: https://github.com/Sarrius/pi-multi-account
 
-Branch: `datalater/codex-credits`, based on upstream tag `v1.22.0`. The package keeps upstream identity/version for compatibility; use `git rev-parse HEAD` and `/multi-account status`'s source fingerprint to identify the actual fork revision. No npm publication or release tag is created by this migration.
+Branch: `datalater/codex-credits`, based on upstream tag `v1.29.0` (originally `v1.22.0`). The package keeps upstream identity/version for compatibility; use `git rev-parse HEAD` and `/multi-account status`'s source fingerprint to identify the actual fork revision. No npm publication or release tag is created by this migration.
 
 ## Install from a maintained checkout
 

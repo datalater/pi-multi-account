@@ -2,12 +2,22 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export type UsageFamily = "codex" | "anthropic" | "ollama" | "cursor" | "qwen" | "kimi-coding" | "xai" | "zai-coding-cn";
+export type UsageFamily =
+	| "codex"
+	| "anthropic"
+	| "ollama"
+	| "cursor"
+	| "qwen"
+	| "kimi-coding"
+	| "xai"
+	| "zai-coding-cn"
+	| "antigravity";
 
 export type UsageWindow = {
 	usedPercent: number;
 	resetAt: number;
 	windowSeconds?: number;
+	label?: string;
 };
 
 export type UsageSnapshot = {
@@ -25,12 +35,9 @@ export type UsageSnapshot = {
 	 */
 	account?: string;
 	/**
-	 * The provider's OWN verdict on whether this account can be used right now.
-	 *
-	 * Everything else in this snapshot is arithmetic we do on quota windows — a forecast about
-	 * one window, which cannot see session limits, plan limits or an early reset. This field is
-	 * not that: it is the account answering the question directly. `undefined` means the response
-	 * stated no verdict, and only then is the forecast the best information available.
+	 * The quota/account endpoint's availability verdict at fetchedAt, not proof that
+	 * a model inference will succeed. A later actual inference refusal outranks it
+	 * during bounded retry backoff. Undefined means that no verdict was reported.
 	 */
 	serviceable?: boolean;
 	primary?: UsageWindow;
@@ -52,6 +59,15 @@ export type UsageSnapshot = {
 		overageLimitReached?: boolean;
 		spendControlReached?: boolean;
 	};
+	models?: Array<{
+		id: string;
+		name?: string;
+		remaining?: number;
+		reset?: string;
+		usedPercent?: number;
+		resetAt?: number;
+		label?: string;
+	}>;
 };
 
 export type UsageCredential = {
@@ -119,6 +135,11 @@ export function usageFamily(provider: string): UsageFamily | undefined {
 	if (provider === "kimi-coding" || /^kimi-coding-account-\d+$/.test(provider)) return "kimi-coding";
 	if (provider === "xai" || /^xai-account-\d+$/.test(provider)) return "xai";
 	if (provider === "zai-coding-cn" || /^zai-coding-cn-account-\d+$/.test(provider)) return "zai-coding-cn";
+	if (
+		provider === "google-antigravity" ||
+		/^google-antigravity-account-\d+$/.test(provider)
+	)
+		return "antigravity";
 	return undefined;
 }
 
@@ -132,7 +153,8 @@ export function parseCodexUsageBody(
 	const rateLimit = record(source.rate_limit);
 	const primary = usageWindow(rateLimit.primary_window, 5 * 60 * 60);
 	const secondary = usageWindow(rateLimit.secondary_window, 7 * 24 * 60 * 60);
-	if (!primary && !secondary) return undefined;
+	if (!primary && !secondary && typeof rateLimit.allowed !== "boolean" &&
+		typeof rateLimit.limit_reached !== "boolean") return undefined;
 	const credits = record(source.credits);
 	return {
 		provider,
@@ -141,13 +163,11 @@ export function parseCodexUsageBody(
 		credentialHash,
 		plan: typeof source.plan_type === "string" ? source.plan_type : undefined,
 		account: typeof source.email === "string" && source.email.trim() ? source.email : undefined,
-		// `limit_reached` is the negative statement and `allowed` the positive one; either alone
-		// is enough. Read both so a response that carries only one of them still answers.
+		// Either explicit negative wins a contradictory payload. Missing windows must not
+		// erase a provider verdict, and missing flags must never be invented as permission.
 		serviceable:
-			typeof rateLimit.limit_reached === "boolean"
-				? !rateLimit.limit_reached
-				: typeof rateLimit.allowed === "boolean"
-					? rateLimit.allowed
+			rateLimit.allowed === false || rateLimit.limit_reached === true ? false
+				: rateLimit.allowed === true || rateLimit.limit_reached === false ? true
 					: undefined,
 		primary,
 		secondary,
@@ -196,6 +216,11 @@ function headerValue(headers: unknown, name: string): string | undefined {
 	return undefined;
 }
 
+function headerBoolean(headers: unknown, name: string): boolean | undefined {
+	const value = headerValue(headers, name)?.toLowerCase();
+	return value === "true" ? true : value === "false" ? false : undefined;
+}
+
 function headerWindow(headers: unknown, prefix: "primary" | "secondary"): UsageWindow | undefined {
 	const usedPercent = percent(headerValue(headers, `x-codex-${prefix}-used-percent`));
 	const resetAt = epochMs(headerValue(headers, `x-codex-${prefix}-reset-at`));
@@ -226,8 +251,8 @@ export function parseCodexUsageHeaders(
 		primary,
 		secondary,
 		credits: {
-			hasCredits: headerValue(headers, "x-codex-credits-has-credits")?.toLowerCase() === "true",
-			unlimited: headerValue(headers, "x-codex-credits-unlimited")?.toLowerCase() === "true",
+			hasCredits: headerBoolean(headers, "x-codex-credits-has-credits"),
+			unlimited: headerBoolean(headers, "x-codex-credits-unlimited"),
 			balance: headerValue(headers, "x-codex-credits-balance"),
 		},
 	};
@@ -858,6 +883,359 @@ async function fetchZaiCodingCnUsageSnapshot(
 	}
 }
 
+export const ANTIGRAVITY_MODELS_URL =
+	"https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels";
+
+export function shortenModelLabel(id: string): string {
+	if (/^gemini-4-carbon(?:-|$)/.test(id)) return "carbon-4";
+	if (/^gemini-4-argon(?:-|$)/.test(id)) return "argon-4";
+	if (id.startsWith("gemini-3.8")) return "gemini-3.8";
+	if (id.startsWith("gemini-3.5")) return "gemini-3.5";
+	if (id.startsWith("gemini-2.5")) return "gemini-2.5";
+	if (id.startsWith("gemini-3")) return "gemini-3";
+	if (id.startsWith("claude-sonnet")) return "claude-sonnet";
+	if (id.startsWith("claude-opus")) return "claude-opus";
+	if (id.startsWith("gpt-oss")) return "gpt-oss";
+	const clean = id.replace(/-(high|medium|low)$/, "").replace(/^(gemini-|claude-|gpt-oss-)/, "");
+	return clean.length > 14 ? clean.slice(0, 13) + "…" : clean;
+}
+
+export function parseAntigravityUsageBody(
+	provider: string,
+	body: unknown,
+	fetchedAt = Date.now(),
+	credentialHash?: string,
+	account?: string,
+): UsageSnapshot | undefined {
+	const source = record(body);
+	const modelsList: Array<{
+		id: string;
+		name?: string;
+		remaining?: number;
+		reset?: string;
+		usedPercent?: number;
+		resetAt?: number;
+		label?: string;
+	}> = [];
+
+	if (Array.isArray(body)) {
+		for (const item of body) {
+			if (!record(item) || typeof item.id !== "string") continue;
+			const id = item.id;
+			const name = typeof item.name === "string" ? item.name : undefined;
+			const reset =
+				typeof item.reset === "string" && Number.isFinite(Date.parse(item.reset))
+					? item.reset
+					: undefined;
+			const resetAt = reset ? epochMs(reset) : undefined;
+			const remaining =
+				typeof item.remaining === "number" &&
+				Number.isFinite(item.remaining) &&
+				item.remaining >= 0 &&
+				item.remaining <= 1
+					? item.remaining
+					: undefined; // Stored entries already decoded protobuf defaults; absence remains unknown.
+			const usedPercent =
+				remaining !== undefined
+					? percent(Math.round((1 - remaining) * 10000) / 100)
+					: undefined;
+			const label = shortenModelLabel(id);
+			modelsList.push({ id, name, remaining, reset, resetAt, usedPercent, label });
+		}
+	} else if (record(source.models)) {
+		const rawModels = record(source.models);
+		for (const [id, m] of Object.entries(rawModels)) {
+			if (!record(m) || m.disabled === true) continue;
+			const q = record(m.quotaInfo);
+			const reset =
+				typeof q.resetTime === "string" && Number.isFinite(Date.parse(q.resetTime))
+					? new Date(q.resetTime).toISOString()
+					: undefined;
+			const remaining =
+				typeof q.remainingFraction === "number" &&
+				Number.isFinite(q.remainingFraction) &&
+				q.remainingFraction >= 0 &&
+				q.remainingFraction <= 1
+					? q.remainingFraction
+					: !Object.hasOwn(q, "remainingFraction") && reset !== undefined
+						? 0
+						: undefined;
+			const resetAt = reset ? epochMs(reset) : undefined;
+			const usedPercent =
+				remaining !== undefined
+					? percent(Math.round((1 - remaining) * 10000) / 100)
+					: undefined;
+			const name = typeof m.displayName === "string" ? m.displayName : id;
+			const label = shortenModelLabel(id);
+			modelsList.push({ id, name, remaining, reset, resetAt, usedPercent, label });
+		}
+	}
+
+	if (modelsList.length === 0) return undefined;
+
+	const toWindow = (m?: {
+		id: string;
+		usedPercent?: number;
+		resetAt?: number;
+		label?: string;
+	}): UsageWindow | undefined =>
+		m && m.usedPercent !== undefined && m.resetAt !== undefined
+			? {
+					usedPercent: m.usedPercent,
+					resetAt: m.resetAt,
+					label: m.label ?? shortenModelLabel(m.id),
+				}
+			: undefined;
+
+	const geminiStd = modelsList.find(
+		(m) =>
+			!m.id.includes("argon") &&
+			!m.id.startsWith("gemini-4") &&
+			m.id.startsWith("gemini") &&
+			m.usedPercent !== undefined &&
+			m.resetAt !== undefined,
+	);
+	const argon = modelsList.find(
+		(m) =>
+			(m.id.includes("argon") || m.id.startsWith("gemini-4")) &&
+			m.usedPercent !== undefined &&
+			m.resetAt !== undefined,
+	);
+	const claude = modelsList.find(
+		(m) =>
+			m.id.startsWith("claude") &&
+			m.usedPercent !== undefined &&
+			m.resetAt !== undefined,
+	);
+
+	const defaultCandidates = [
+		geminiStd ?? modelsList.find((m) => m.usedPercent !== undefined),
+		argon,
+		claude,
+	];
+	const defaultWindows: UsageWindow[] = [];
+	const seenDefault = new Set<string>();
+
+	for (const m of defaultCandidates) {
+		const w = toWindow(m);
+		if (w && !seenDefault.has(w.label!)) {
+			seenDefault.add(w.label!);
+			defaultWindows.push(w);
+		}
+	}
+
+	for (const m of modelsList) {
+		if (defaultWindows.length >= 3) break;
+		const w = toWindow(m);
+		if (w && !seenDefault.has(w.label!)) {
+			seenDefault.add(w.label!);
+			defaultWindows.push(w);
+		}
+	}
+
+	const modelsWithQuota = modelsList.filter((m) => m.usedPercent !== undefined);
+	const serviceable = modelsWithQuota.some((m) => m.usedPercent! < 100)
+		? true
+		: modelsWithQuota.length === modelsList.length ? false : undefined;
+
+	return {
+		provider,
+		family: "antigravity",
+		fetchedAt,
+		credentialHash,
+		account,
+		plan: "cloud-code",
+		serviceable,
+		primary: defaultWindows[0],
+		secondary: defaultWindows[1],
+		tertiary: defaultWindows[2],
+		models: modelsList,
+	};
+}
+
+export function displayAntigravityUsageSnapshot(
+	snapshot: UsageSnapshot,
+	currentModelId?: string,
+): UsageSnapshot {
+	if (!snapshot.models || snapshot.models.length === 0) {
+		return snapshot;
+	}
+	const modelsList = snapshot.models;
+	const modelId = currentModelId
+		? currentModelId.includes("/")
+			? currentModelId.slice(currentModelId.indexOf("/") + 1)
+			: currentModelId
+		: undefined;
+
+	const active = modelId ? modelsList.find((m) => m.id === modelId) : undefined;
+
+	const toWindow = (m?: (typeof modelsList)[0]): UsageWindow | undefined =>
+		m && m.usedPercent !== undefined && m.resetAt !== undefined
+			? {
+					usedPercent: m.usedPercent,
+					resetAt: m.resetAt,
+					label: m.label ?? shortenModelLabel(m.id),
+				}
+			: undefined;
+
+	const geminiStd = modelsList.find(
+		(m) =>
+			!m.id.includes("argon") &&
+			!m.id.startsWith("gemini-4") &&
+			m.id.startsWith("gemini") &&
+			m.usedPercent !== undefined &&
+			m.resetAt !== undefined,
+	);
+	const argon = modelsList.find(
+		(m) =>
+			(m.id.includes("argon") || m.id.startsWith("gemini-4")) &&
+			m.usedPercent !== undefined &&
+			m.resetAt !== undefined,
+	);
+	const claude = modelsList.find(
+		(m) =>
+			m.id.startsWith("claude") &&
+			m.usedPercent !== undefined &&
+			m.resetAt !== undefined,
+	);
+
+	let orderedModels: Array<(typeof modelsList)[0] | undefined>;
+	if (active && active.usedPercent !== undefined && active.resetAt !== undefined) {
+		if (active.id.includes("argon") || active.id.startsWith("gemini-4")) {
+			orderedModels = [active, geminiStd, claude];
+		} else if (active.id.startsWith("claude")) {
+			orderedModels = [active, geminiStd, argon];
+		} else {
+			orderedModels = [active, argon, claude];
+		}
+	} else {
+		orderedModels = [
+			geminiStd ?? modelsList.find((m) => m.usedPercent !== undefined),
+			argon,
+			claude,
+		];
+	}
+
+	const windows: UsageWindow[] = [];
+	const seenLabels = new Set<string>();
+
+	for (const m of orderedModels) {
+		const w = toWindow(m);
+		if (w && !seenLabels.has(w.label!)) {
+			seenLabels.add(w.label!);
+			windows.push(w);
+		}
+	}
+
+	for (const m of modelsList) {
+		if (windows.length >= 3) break;
+		const w = toWindow(m);
+		if (w && !seenLabels.has(w.label!)) {
+			seenLabels.add(w.label!);
+			windows.push(w);
+		}
+	}
+
+	return {
+		...snapshot,
+		primary: windows[0],
+		secondary: windows[1],
+		tertiary: windows[2],
+		serviceable: modelId
+			? active?.usedPercent === undefined ? undefined : active.usedPercent < 100
+			: snapshot.serviceable,
+	};
+}
+
+async function fetchAntigravityUsageSnapshot(
+	provider: string,
+	credential: UsageCredential,
+	options: {
+		fetchImpl?: typeof fetch;
+		timeoutMs?: number;
+		credentialHash?: string;
+	} = {},
+): Promise<UsageSnapshot> {
+	if (credential.type !== "oauth" || !credential.access) {
+		throw new UsageFetchError(`${provider} has no OAuth access token`);
+	}
+	const projectId = (credential as any).projectId;
+	const fallbackCatalog = () => {
+		const catalog = (credential as any).catalog;
+		if (Array.isArray(catalog) && catalog.length > 0) {
+			return parseAntigravityUsageBody(
+				provider,
+				catalog,
+				(credential as any).catalogAt ?? Date.now(),
+				options.credentialHash,
+				credential.accountId,
+			);
+		}
+		return undefined;
+	};
+
+	if (typeof projectId !== "string" || !projectId.trim()) {
+		const fallback = fallbackCatalog();
+		if (fallback) return fallback;
+		throw new UsageFetchError(`${provider} has no Antigravity project identifier`);
+	}
+
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 10_000);
+	const fetchImpl = options.fetchImpl ?? fetch;
+	try {
+		const response = await fetchImpl(ANTIGRAVITY_MODELS_URL, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${credential.access}`,
+				Accept: "application/json",
+				"Content-Type": "application/json",
+				"User-Agent": "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64)",
+			},
+			body: JSON.stringify({ project: projectId.trim() }),
+			signal: controller.signal,
+		});
+		if (response.status === 401) {
+			throw new UsageFetchError(
+				`${provider} Antigravity endpoint returned HTTP 401`,
+				401,
+			);
+		}
+		if (!response.ok) {
+			throw new UsageFetchError(
+				`${provider} usage endpoint returned HTTP ${response.status}`,
+				response.status,
+			);
+		}
+		const data = await response.json();
+		const snapshot = parseAntigravityUsageBody(
+			provider,
+			data,
+			Date.now(),
+			options.credentialHash,
+			credential.accountId,
+		);
+		if (!snapshot) {
+			const fallback = fallbackCatalog();
+			if (fallback) return fallback;
+			throw new UsageFetchError(`${provider} usage endpoint returned no model quota`);
+		}
+		return snapshot;
+	} catch (error) {
+		if (error instanceof UsageFetchError) throw error;
+		const fallback = fallbackCatalog();
+		if (fallback) return fallback;
+		if ((error as any)?.name === "AbortError") {
+			throw new UsageFetchError(`${provider} usage request timed out`);
+		}
+		throw new UsageFetchError(
+			`${provider} usage request failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 export async function fetchUsageSnapshot(
 	provider: string,
 	credential: UsageCredential,
@@ -869,6 +1247,10 @@ export async function fetchUsageSnapshot(
 ): Promise<UsageSnapshot> {
 	const family = usageFamily(provider);
 	if (!family) throw new UsageFetchError(`Usage is not supported for ${provider}`);
+
+	if (family === "antigravity") {
+		return fetchAntigravityUsageSnapshot(provider, credential, options);
+	}
 
 	if (family === "ollama") {
 		return fetchOllamaUsageSnapshot(provider, credential, options);
@@ -956,6 +1338,7 @@ export function providerUsageLabel(provider: string): string {
 	if (provider.startsWith("kimi-coding")) return index ? `Kimi A${index}` : "Kimi";
 	if (provider.startsWith("xai")) return index ? `xAI A${index}` : "xAI";
 	if (provider.startsWith("zai-coding-cn")) return index ? `GLM CN A${index}` : "GLM CN";
+	if (provider.startsWith("google-antigravity")) return index ? `Antigravity A${index}` : "Antigravity";
 	if (provider.startsWith("alibaba") || /^qwen/i.test(provider)) return index ? `Qwen A${index}` : "Qwen/Alibaba";
 	return provider;
 }
@@ -997,6 +1380,7 @@ export function windowLabel(
 	family: UsageFamily,
 	position: UsageWindowPosition,
 ): string {
+	if (window.label) return window.label;
 	// Cursor's pools are products, not durations: included models, the third-party pool, and the
 	// Grok Bot weekly bucket.
 	if (family === "cursor") {
@@ -1005,12 +1389,37 @@ export function windowLabel(
 		return "grok bot";
 	}
 	if (family === "ollama") return position === "primary" ? "session" : "weekly";
+	if (family === "antigravity") return position === "primary" ? "gemini" : "claude";
 	const seconds = window.windowSeconds;
 	if (!seconds) return position === "primary" ? "5h" : position === "secondary" ? "7d" : "usage";
 	if (seconds >= 20 * 86_400) return "30d";
 	if (seconds >= 6 * 86_400) return "7d";
 	if (seconds >= 20 * 3_600) return "24h";
 	return `${Math.max(1, Math.round(seconds / 3_600))}h`;
+}
+
+/**
+ * Preserve display identity across partial updates for the same credential only.
+ * Never carry quota windows, credits or serviceability forward under next.fetchedAt:
+ * those fields control routing and an old verdict must not acquire a new lease merely
+ * because response headers refreshed a different field.
+ */
+export function mergeUsageSnapshot(
+	previous: UsageSnapshot | undefined,
+	next: UsageSnapshot,
+): UsageSnapshot {
+	if (
+		!previous ||
+		previous.provider !== next.provider ||
+		!next.credentialHash ||
+		previous.credentialHash !== next.credentialHash
+	)
+		return next;
+	return {
+		...next,
+		account: next.account ?? previous.account,
+		plan: next.plan ?? previous.plan,
+	};
 }
 
 export function formatUsageCompact(snapshot: UsageSnapshot, now = Date.now()): string {
@@ -1028,19 +1437,18 @@ export function formatUsageCompact(snapshot: UsageSnapshot, now = Date.now()): s
 	// `allowed: true`, and showing only the 0% is what makes a working account look dead.
 	if (snapshot.serviceable === true) parts.push("ok");
 	else if (snapshot.serviceable === false) parts.push("spent");
-	if (snapshot.primary) {
+	const seenWindowLabels = new Set<string>();
+	for (const [pos, win] of [
+		["primary", snapshot.primary],
+		["secondary", snapshot.secondary],
+		["tertiary", snapshot.tertiary],
+	] as const) {
+		if (!win) continue;
+		const lbl = windowLabel(win, snapshot.family, pos);
+		if (seenWindowLabels.has(lbl)) continue;
+		seenWindowLabels.add(lbl);
 		parts.push(
-			`${windowLabel(snapshot.primary, snapshot.family, "primary")} ${remainingPercent(snapshot.primary)}% left/${formatResetDuration(snapshot.primary.resetAt, now)}`,
-		);
-	}
-	if (snapshot.secondary) {
-		parts.push(
-			`${windowLabel(snapshot.secondary, snapshot.family, "secondary")} ${remainingPercent(snapshot.secondary)}% left/${formatResetDuration(snapshot.secondary.resetAt, now)}`,
-		);
-	}
-	if (snapshot.tertiary) {
-		parts.push(
-			`${windowLabel(snapshot.tertiary, snapshot.family, "tertiary")} ${remainingPercent(snapshot.tertiary)}% left/${formatResetDuration(snapshot.tertiary.resetAt, now)}`,
+			`${lbl} ${remainingPercent(win)}% left/${formatResetDuration(win.resetAt, now)}`,
 		);
 	}
 	if (!snapshot.primary && !snapshot.secondary && !snapshot.tertiary && snapshot.plan) {
@@ -1086,6 +1494,19 @@ export function formatUsageDetails(snapshot: UsageSnapshot, now = Date.now()): s
 			`${label}: ${remainingPercent(window)}% left (${Math.round(window.usedPercent)}% used), resets in ${formatResetDuration(window.resetAt, now)} at ${new Date(window.resetAt).toLocaleString()}`,
 		);
 	}
+	if (snapshot.family === "antigravity" && snapshot.models?.length) {
+		lines.push("Models:");
+		for (const m of snapshot.models) {
+			const rem =
+				m.remaining !== undefined
+					? `${Math.round(m.remaining * 100)}% left`
+					: "quota unknown";
+			const resetStr = m.resetAt
+				? `, resets in ${formatResetDuration(m.resetAt, now)} at ${new Date(m.resetAt).toLocaleString()}`
+				: "";
+			lines.push(`  ${m.name ?? m.id} (${m.id}): ${rem}${resetStr}`);
+		}
+	}
 	if (snapshot.credits?.unlimited) lines.push("Credits: unlimited");
 	else if (snapshot.credits?.balance !== undefined) lines.push(`Credits: ${snapshot.credits.balance}`);
 	lines.push(`Updated ${formatResetDuration(now, snapshot.fetchedAt)} ago`);
@@ -1093,6 +1514,12 @@ export function formatUsageDetails(snapshot: UsageSnapshot, now = Date.now()): s
 }
 
 export function usageColor(snapshot: UsageSnapshot): "success" | "warning" | "error" {
+	if (snapshot.family === "antigravity" && snapshot.primary) {
+		const rem = remainingPercent(snapshot.primary);
+		if (rem <= 10) return "error";
+		if (rem <= 30) return "warning";
+		return "success";
+	}
 	const remaining = [snapshot.primary, snapshot.secondary]
 		.filter((window): window is UsageWindow => !!window)
 		.map(remainingPercent);
